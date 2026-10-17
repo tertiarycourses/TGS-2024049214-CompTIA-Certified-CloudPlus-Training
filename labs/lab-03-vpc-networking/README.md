@@ -100,16 +100,26 @@ This is the equivalent of an AWS Security Group / Azure NSG / GCP Firewall rule.
 ```bash
 ip link add nat-r type veth peer name r-nat
 ip link set r-nat netns router
+
 ip addr add 192.168.99.1/24 dev nat-r
 ip -n router addr add 192.168.99.2/24 dev r-nat
+
 ip link set nat-r up
 ip -n router link set r-nat up
+
 ip -n router route add default via 192.168.99.1
 
+ip netns exec router sysctl -w net.ipv4.ip_forward=1
 sysctl -w net.ipv4.ip_forward=1
-iptables -t nat -A POSTROUTING -s 10.0.0.0/16 -o eth0 -j MASQUERADE
 
-ip netns exec subnet-a ping -c 2 8.8.8.8 || echo "Outbound test"
+ip route add 10.0.0.0/16 via 192.168.99.2 dev nat-r
+
+iptables -A FORWARD -i nat-r -o enp1s0 -s 10.0.0.0/16 -j ACCEPT
+iptables -A FORWARD -i enp1s0 -o nat-r -d 10.0.0.0/16 -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+
+iptables -t nat -A POSTROUTING -s 10.0.0.0/16 -o enp1s0 -j MASQUERADE
+
+ip netns exec subnet-a ping -c 2 -W 2 8.8.8.8
 ```
 
 This mirrors a cloud **NAT Gateway** for private subnets reaching the internet.
@@ -138,9 +148,16 @@ ip netns exec subnet-a ip route show
 ip netns exec subnet-a ping -c 2 10.0.2.10
 ip netns exec router iptables -L FORWARD -n --line-numbers
 ip netns exec subnet-a ping -c 2 -W 2 8.8.8.8
+iptables -t nat -L POSTROUTING -n -v
 ```
 
-**Expected:** Run this before Step 7. `ip netns list` shows `subnet-a`, `subnet-b` and `router`; `subnet-a` has a `default via 10.0.1.1` route; the ping to `10.0.2.10` gets **2 packets transmitted, 2 received, 0% packet loss** across the router (VPC peering works); the FORWARD chain shows the `DROP ... icmp` rule from 10.0.2.0/24 to 10.0.1.0/24 (the security group); and the ping to `8.8.8.8` leaves through the NAT MASQUERADE rule.
+**Expected:** Run this before Step 7. `ip netns list` 
+subnet-a, subnet-b, router              → PASS
+default via 10.0.1.1                    → PASS
+10.0.2.10 ping: 2 received, 0% loss     → PASS
+FORWARD DROP rule 10.0.2.0/24 → 10.0.1.0/24 → PASS
+8.8.8.8 ping: 2 received, 0% loss       → PASS
+MASQUERADE on enp1s0                    → PASS
 
 ---
 

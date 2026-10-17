@@ -15,6 +15,18 @@ https://killercoda.com/playgrounds/scenario/ubuntu
 ## Step 1 — Install tools
 
 ```bash
+apt update
+apt install -y docker.io wireguard wireguard-tools curl unzip
+
+systemctl enable --now docker
+
+curl "https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip" -o /tmp/awscliv2.zip
+unzip -q /tmp/awscliv2.zip -d /tmp
+/tmp/aws/install
+
+aws --version
+docker --version
+wg --version
 apt update && apt install -y docker.io awscli wireguard wireguard-tools
 systemctl start docker
 ```
@@ -26,6 +38,14 @@ systemctl start docker
 LocalStack is a free, open-source AWS emulator — perfect for the lab without a real account.
 
 ```bash
+docker run -d \
+  --name public-cloud \
+  -p 4566:4566 \
+  -e SERVICES=s3,ec2,iam \
+  -e AWS_DEFAULT_REGION=us-east-1 \
+  localstack/localstack:3.8
+
+
 docker run -d --name public-cloud -p 4566:4566 \
   -e SERVICES=s3,ec2,iam \
   localstack/localstack:latest
@@ -41,6 +61,8 @@ aws configure set aws_secret_access_key test
 aws configure set default.region us-east-1
 
 aws --endpoint-url=http://localhost:4566 s3 mb s3://public-bucket
+
+
 aws --endpoint-url=http://localhost:4566 s3 ls
 ```
 

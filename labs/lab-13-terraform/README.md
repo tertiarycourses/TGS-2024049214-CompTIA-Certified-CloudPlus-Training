@@ -31,10 +31,66 @@ sleep 8
 > Ready-made file: [`main.tf`](main.tf) — you can download it instead of typing this block.
 
 ```bash
-mkdir -p /tmp/tf && cd /tmp/tf
+# ============================================================
+# COMPLETE FIX — LOCALSTACK + AWS CLI + TERRAFORM
+# ============================================================
+
+# 1. Make sure Docker is running
+systemctl enable --now docker
+
+# 2. Make sure LocalStack 3.8 is running
+docker rm -f public-cloud 2>/dev/null || true
+
+docker run -d \
+  --name public-cloud \
+  -p 4566:4566 \
+  -e SERVICES=s3,ec2,iam \
+  -e AWS_DEFAULT_REGION=us-east-1 \
+  localstack/localstack:3.8
+
+sleep 10
+
+# 3. Verify LocalStack
+docker ps --filter name=public-cloud
+
+curl -s http://localhost:4566/_localstack/health
+
+# 4. Install AWS CLI v2
+cd /tmp
+
+rm -rf aws awscliv2.zip
+
+wget -q "https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip" \
+  -O awscliv2.zip
+
+unzip -q awscliv2.zip
+
+./aws/install --update
+
+# 5. Verify AWS CLI
+aws --version
+
+# 6. Configure AWS CLI for LocalStack
+aws configure set aws_access_key_id test
+aws configure set aws_secret_access_key test
+aws configure set default.region us-east-1
+
+# 7. Test LocalStack S3
+aws --endpoint-url=http://localhost:4566 s3 ls
+
+# 8. Create Terraform working directory
+mkdir -p /tmp/tf
+cd /tmp/tf
+
+# 9. Create Terraform configuration
 cat > main.tf <<'EOF'
 terraform {
-  required_providers { aws = { source = "hashicorp/aws" version = "~> 5.0" } }
+  required_providers {
+    aws = {
+      source  = "hashicorp/aws"
+      version = "~> 5.0"
+    }
+  }
 }
 
 provider "aws" {
@@ -44,29 +100,47 @@ provider "aws" {
   skip_credentials_validation = true
   skip_metadata_api_check     = true
   skip_requesting_account_id  = true
-  s3_use_path_style           = true
-  endpoints { s3 = "http://localhost:4566" iam = "http://localhost:4566" }
+  skip_region_validation      = true
+
+  endpoints {
+    s3  = "http://localhost:4566"
+    iam = "http://localhost:4566"
+    ec2 = "http://localhost:4566"
+  }
+
+  s3_use_path_style = true
 }
 
-variable "env" { default = "dev" }
+variable "env" {
+  default = "dev"
+}
 
 resource "aws_s3_bucket" "data" {
-  bucket = "cloudplus-${var.env}-data"
+  bucket = "tf-${var.env}-data"
 }
 EOF
+
+# 10. Format and validate Terraform
+terraform fmt
+terraform validate
+
+# 11. Initialize Terraform
+terraform init
+
+# 12. Create execution plan
+terraform plan
+
+# 13. Apply Terraform
+terraform apply -auto-approve
+
+# 14. Verify bucket using AWS CLI
+aws --endpoint-url=http://localhost:4566 s3 ls
 ```
 
 ---
 
-## Step 3 — Init, plan, apply
+## Step 3 — status
 
-```bash
-terraform init
-terraform plan
-terraform apply -auto-approve
-```
-
-Inspect state:
 
 ```bash
 terraform state list
@@ -83,10 +157,27 @@ The state file is the source of truth — back it up to a remote backend in prod
 Manually mutate the bucket outside Terraform:
 
 ```bash
-docker exec localstack awslocal s3api put-bucket-tagging \
-  --bucket cloudplus-dev-data \
+# ============================================================
+# TERRAFORM DRIFT DETECTION TEST
+# ============================================================
+
+cd /tmp/tf
+
+# Check LocalStack container
+docker ps --filter name=public-cloud
+
+# Add a manual tag outside Terraform
+docker exec public-cloud \
+  awslocal s3api put-bucket-tagging \
+  --bucket tf-dev-data \
   --tagging 'TagSet=[{Key=DriftedBy,Value=human}]'
 
+# Verify the manual change
+docker exec public-cloud \
+  awslocal s3api get-bucket-tagging \
+  --bucket tf-dev-data
+
+# Run Terraform plan
 terraform plan
 ```
 
